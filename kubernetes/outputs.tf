@@ -8,14 +8,19 @@ output "agent_id" {
 }
 
 output "agent_name" {
-  description = "The coder_agent name for JetBrains and similar modules"
+  description = "The coder_agent name"
   value       = "main"
 }
 
 output "agent_token" {
-  description = "The agent token (for modules that need it)"
+  description = "The agent token"
   value       = coder_agent.main.token
   sensitive   = true
+}
+
+output "agent_init_script" {
+  description = "The agent init script"
+  value       = coder_agent.main.init_script
 }
 
 output "home_directory" {
@@ -46,6 +51,16 @@ output "workspace_name" {
 output "workspace_id" {
   description = "Workspace ID"
   value       = data.coder_workspace.me.id
+}
+
+output "workspace_access_url" {
+  description = "Workspace access URL"
+  value       = data.coder_workspace.me.access_url
+}
+
+output "workspace_start_count" {
+  description = "Workspace start count (for conditional resource creation)"
+  value       = data.coder_workspace.me.start_count
 }
 
 output "namespace" {

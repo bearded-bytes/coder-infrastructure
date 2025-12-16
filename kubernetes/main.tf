@@ -2,26 +2,13 @@
 # Kubernetes Backend Module - Main Implementation
 # =============================================================================
 
-terraform {
-  required_providers {
-    coder = {
-      source = "coder/coder"
-    }
-    kubernetes = {
-      source = "hashicorp/kubernetes"
-    }
-  }
-}
-
 # =============================================================================
-# Providers
+# Providers (configured by calling module)
 # =============================================================================
 
 provider "kubernetes" {
   config_path = var.use_kubeconfig ? "~/.kube/config" : null
 }
-
-provider "coder" {}
 
 # =============================================================================
 # Coder Data Sources
@@ -31,55 +18,49 @@ data "coder_workspace" "me" {}
 data "coder_workspace_owner" "me" {}
 
 # =============================================================================
-# Coder Parameters (Generated from Mappings)
+# Coder Parameters
 # =============================================================================
 
-data "coder_parameter" "region" {
-  name         = "region"
-  display_name = "Cluster"
-  description  = "Which cluster to deploy in"
-  default      = var.default_region
-  icon         = "/emojis/1f30e.png"
-  mutable      = false
+data "coder_parameter" "cpu" {
+  name         = "cpu"
+  display_name = "CPU cores"
+  type         = "number"
+  description  = "CPU cores for your workspace"
+  icon         = "https://png.pngtree.com/png-clipart/20191122/original/pngtree-processor-icon-png-image_5165793.jpg"
+  mutable      = true
+  default      = var.cpu_limits.default
   order        = 1
 
-  dynamic "option" {
-    for_each = var.region_mappings
-    content {
-      name        = option.value.display
-      description = option.value.description
-      value       = option.key
-    }
+  validation {
+    min = var.cpu_limits.min
+    max = var.cpu_limits.max
   }
 }
 
-data "coder_parameter" "size" {
-  name         = "size"
-  display_name = "Workspace Size"
-  description  = "Resource allocation"
-  default      = var.default_size
-  icon         = "/icon/memory.svg"
+data "coder_parameter" "memory" {
+  name         = "memory"
+  display_name = "Memory (GB)"
+  type         = "number"
+  description  = "Memory in GB for your workspace"
+  icon         = "https://www.vhv.rs/dpng/d/33-338595_random-access-memory-logo-hd-png-download.png"
   mutable      = true
+  default      = var.memory_limits.default
   order        = 2
 
-  dynamic "option" {
-    for_each = var.size_mappings
-    content {
-      name        = option.value.display
-      description = option.value.description
-      value       = option.key
-    }
+  validation {
+    min = var.memory_limits.min
+    max = var.memory_limits.max
   }
 }
 
-data "coder_parameter" "disk_size" {
-  name         = "disk_size"
-  display_name = "Home Disk Size (GB)"
-  description  = "Persistent storage for home directory"
+data "coder_parameter" "home_disk_size" {
+  name         = "home_disk_size"
+  display_name = "Home disk size"
+  description  = "The size of the home disk in GB"
   default      = tostring(var.disk_config.default)
+  type         = "number"
   icon         = "/emojis/1f4be.png"
   mutable      = false
-  type         = "number"
   order        = 3
 
   validation {
@@ -89,28 +70,27 @@ data "coder_parameter" "disk_size" {
 }
 
 # =============================================================================
-# Final Resolution
+# Resource Resolution
 # =============================================================================
 
 locals {
-  final_region    = coalesce(try(data.coder_parameter.region.value, null), local.selected_region)
-  final_size      = coalesce(try(data.coder_parameter.size.value, null), local.selected_size)
-  final_disk_size = coalesce(try(tonumber(data.coder_parameter.disk_size.value), null), local.disk_size)
+  final_cpu            = tostring(data.coder_parameter.cpu.value)
+  final_memory         = "${data.coder_parameter.memory.value}Gi"
+  final_cpu_request    = "250m"
+  final_memory_request = "512Mi"
+  final_disk_size      = tonumber(data.coder_parameter.home_disk_size.value)
 
-  final_region_config = var.region_mappings[local.final_region]
-  final_size_config   = var.size_mappings[local.final_size]
-
-  workspace_name = lower("coder-${data.coder_workspace_owner.me.name}-${data.coder_workspace.me.name}")
+  workspace_name = "coder-${data.coder_workspace.me.id}"
 
   common_labels = merge(var.labels, {
-    "app.kubernetes.io/name"       = "coder-workspace"
-    "app.kubernetes.io/instance"   = local.workspace_name
-    "app.kubernetes.io/managed-by" = "coder"
-    "com.coder.resource"           = "true"
-    "com.coder.workspace.id"       = data.coder_workspace.me.id
-    "com.coder.workspace.name"     = data.coder_workspace.me.name
-    "com.coder.user.id"            = data.coder_workspace_owner.me.id
-    "com.coder.user.username"      = data.coder_workspace_owner.me.name
+    "app.kubernetes.io/name"     = "coder-workspace"
+    "app.kubernetes.io/instance" = "coder-workspace-${data.coder_workspace.me.id}"
+    "app.kubernetes.io/part-of"  = "coder"
+    "com.coder.resource"         = "true"
+    "com.coder.workspace.id"     = data.coder_workspace.me.id
+    "com.coder.workspace.name"   = data.coder_workspace.me.name
+    "com.coder.user.id"          = data.coder_workspace_owner.me.id
+    "com.coder.user.username"    = data.coder_workspace_owner.me.name
   })
 
   common_annotations = {
@@ -123,11 +103,18 @@ locals {
 # =============================================================================
 
 resource "coder_agent" "main" {
-  arch = "amd64"
   os   = "linux"
-  auth = "token"
+  arch = "amd64"
 
-  startup_script = var.env_config.startup_script
+  display_apps {
+    vscode          = var.env_config.display_apps.vscode
+    vscode_insiders = var.env_config.display_apps.vscode_insiders
+    web_terminal    = var.env_config.display_apps.web_terminal
+    ssh_helper      = var.env_config.display_apps.ssh_helper
+  }
+
+  startup_script          = var.env_config.startup_script
+  startup_script_behavior = var.env_config.startup_script_behavior
 
   env = merge(
     {
@@ -140,27 +127,53 @@ resource "coder_agent" "main" {
   )
 
   metadata {
-    key          = "cpu"
     display_name = "CPU Usage"
-    interval     = 5
-    timeout      = 5
+    key          = "0_cpu_usage"
     script       = "coder stat cpu"
+    interval     = 10
+    timeout      = 1
   }
 
   metadata {
-    key          = "memory"
-    display_name = "Memory Usage"
-    interval     = 5
-    timeout      = 5
+    display_name = "RAM Usage"
+    key          = "1_ram_usage"
     script       = "coder stat mem"
+    interval     = 10
+    timeout      = 1
   }
 
   metadata {
-    key          = "disk"
-    display_name = "Disk Usage"
-    interval     = 600
-    timeout      = 30
+    display_name = "Home Disk"
+    key          = "3_home_disk"
     script       = "coder stat disk --path $HOME"
+    interval     = 60
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "CPU Usage (Host)"
+    key          = "4_cpu_usage_host"
+    script       = "coder stat cpu --host"
+    interval     = 10
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "Memory Usage (Host)"
+    key          = "5_mem_usage_host"
+    script       = "coder stat mem --host"
+    interval     = 10
+    timeout      = 1
+  }
+
+  metadata {
+    display_name = "Load Average (Host)"
+    key          = "6_load_host"
+    script       = <<-EOT
+      echo "`cat /proc/loadavg | awk '{ print $1 }'` `nproc`" | awk '{ printf "%0.2f", $1/$2 }'
+    EOT
+    interval     = 60
+    timeout      = 1
   }
 }
 
@@ -175,13 +188,10 @@ resource "kubernetes_persistent_volume_claim" "home" {
     labels      = local.common_labels
     annotations = local.common_annotations
   }
-
   wait_until_bound = false
-
   spec {
     access_modes       = ["ReadWriteOnce"]
     storage_class_name = var.disk_config.storage_class != "" ? var.disk_config.storage_class : null
-
     resources {
       requests = {
         storage = "${local.final_disk_size}Gi"
@@ -194,7 +204,7 @@ resource "kubernetes_persistent_volume_claim" "home" {
 # Deployment
 # =============================================================================
 
-resource "kubernetes_deployment" "workspace" {
+resource "kubernetes_deployment" "main" {
   count            = data.coder_workspace.me.start_count
   depends_on       = [kubernetes_persistent_volume_claim.home]
   wait_for_rollout = false
@@ -212,7 +222,13 @@ resource "kubernetes_deployment" "workspace" {
     selector {
       match_labels = {
         "app.kubernetes.io/name"     = "coder-workspace"
-        "app.kubernetes.io/instance" = local.workspace_name
+        "app.kubernetes.io/instance" = "coder-workspace-${data.coder_workspace.me.id}"
+        "app.kubernetes.io/part-of"  = "coder"
+        "com.coder.resource"         = "true"
+        "com.coder.workspace.id"     = data.coder_workspace.me.id
+        "com.coder.workspace.name"   = data.coder_workspace.me.name
+        "com.coder.user.id"          = data.coder_workspace_owner.me.id
+        "com.coder.user.username"    = data.coder_workspace_owner.me.name
       }
     }
 
@@ -222,26 +238,14 @@ resource "kubernetes_deployment" "workspace" {
 
     template {
       metadata {
-        labels      = local.common_labels
-        annotations = local.common_annotations
+        labels = local.common_labels
       }
 
       spec {
         security_context {
           run_as_user     = local.run_as_user
-          run_as_group    = local.run_as_group
           fs_group        = local.fs_group
           run_as_non_root = true
-        }
-
-        service_account_name = var.service_account != "" ? var.service_account : null
-
-        # Node selector from region mapping
-        dynamic "node_selector" {
-          for_each = length(local.final_region_config.node_selector) > 0 ? [local.final_region_config.node_selector] : []
-          content {
-            # This is a simplification - actual implementation would need proper iteration
-          }
         }
 
         container {
@@ -251,8 +255,7 @@ resource "kubernetes_deployment" "workspace" {
           command           = ["sh", "-c", coder_agent.main.init_script]
 
           security_context {
-            run_as_user                = local.run_as_user
-            allow_privilege_escalation = false
+            run_as_user = local.run_as_user
           }
 
           env {
@@ -262,18 +265,18 @@ resource "kubernetes_deployment" "workspace" {
 
           resources {
             requests = {
-              cpu    = local.final_size_config.cpu_request
-              memory = local.final_size_config.memory_request
+              cpu    = local.final_cpu_request
+              memory = local.final_memory_request
             }
             limits = {
-              cpu    = local.final_size_config.cpu_limit
-              memory = local.final_size_config.memory_limit
+              cpu    = local.final_cpu
+              memory = local.final_memory
             }
           }
 
           volume_mount {
-            name       = "home"
             mount_path = local.home_directory
+            name       = "home"
             read_only  = false
           }
         }
@@ -305,36 +308,5 @@ resource "kubernetes_deployment" "workspace" {
         }
       }
     }
-  }
-}
-
-# =============================================================================
-# Coder Metadata
-# =============================================================================
-
-resource "coder_metadata" "workspace" {
-  count       = data.coder_workspace.me.start_count
-  resource_id = kubernetes_deployment.workspace[0].id
-
-  item {
-    key   = "Cluster"
-    value = local.final_region_config.display
-  }
-  item {
-    key   = "Size"
-    value = local.final_size_config.display
-  }
-  item {
-    key   = "Namespace"
-    value = var.namespace
-  }
-}
-
-resource "coder_metadata" "volume" {
-  resource_id = kubernetes_persistent_volume_claim.home.id
-
-  item {
-    key   = "Size"
-    value = "${local.final_disk_size} GB"
   }
 }
