@@ -42,7 +42,7 @@ variable "memory_limits" {
     default = number
   })
   default = {
-    min     = 1
+    min     = 2
     max     = 16
     default = 4
   }
